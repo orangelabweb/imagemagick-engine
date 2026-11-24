@@ -535,6 +535,49 @@ function ime_image_exif_orientation( $file, $image_type = null ) {
     return ( $orientation >= 1 && $orientation <= 8 ) ? $orientation : 1;
 }
 
+/*
+ * Set the Orientation tag of a raw Exif profile to 1 (upright).
+ *
+ * Returns the profile unchanged when it cannot be parsed or has no such tag.
+ */
+function ime_exif_reset_orientation( $profile ) {
+    $tiff = 0 === strpos( $profile, "Exif\0\0" ) ? 6 : 0;
+
+    $byte_order = substr( $profile, $tiff, 2 );
+    if ( 'II' === $byte_order ) {
+        list( $short, $long ) = [ 'v', 'V' ];
+    } elseif ( 'MM' === $byte_order ) {
+        list( $short, $long ) = [ 'n', 'N' ];
+    } else {
+        return $profile;
+    }
+
+    $length = strlen( $profile );
+    if ( $length < $tiff + 8 ) {
+        return $profile;
+    }
+
+    $ifd = $tiff + unpack( $long, substr( $profile, $tiff + 4, 4 ) )[1];
+    if ( $ifd + 2 > $length ) {
+        return $profile;
+    }
+
+    $entries = unpack( $short, substr( $profile, $ifd, 2 ) )[1];
+
+    for ( $i = 0; $i < $entries; $i++ ) {
+        $entry = $ifd + 2 + ( $i * 12 );
+        if ( $entry + 12 > $length ) {
+            break;
+        }
+
+        if ( 0x0112 === unpack( $short, substr( $profile, $entry, 2 ) )[1] ) {
+            return substr_replace( $profile, pack( $short, 1 ), $entry + 8, 2 );
+        }
+    }
+
+    return $profile;
+}
+
 // Resize file by calling mode specific resize function
 function ime_im_resize( $old_file, $new_file, $width, $height, $crop, $resize_mode = 'quality' ) {
     $mode = ime_get_option( 'mode' );
@@ -600,7 +643,11 @@ function ime_im_php_resize( $old_file, $new_file, $width, $height, $crop, $resiz
             if ( ime_keep_exif() ) {
                 // Strip everything except Exif (preserves GPS and other Exif data)
                 foreach ( [ 'iptc', '8bim', 'xmp', 'APP13' ] as $profile ) {
-                    @$im->removeImageProfile( $profile );
+                    try {
+                        $im->removeImageProfile( $profile );
+                    } catch ( ImagickException $e ) {
+                        // Imagick throws when the image lacks this profile.
+                    }
                 }
             } else {
                 $im->stripImage();
@@ -657,41 +704,48 @@ function ime_im_gmagick_resize( $old_file, $new_file, $width, $height, $crop, $r
 
         $im->setimageformat( ime_im_get_filetype( $old_file ) );
 
-        // Apply Exif orientation correction manually (Gmagick has no autoOrient())
-        $orientation = $im->getimageorientation();
+        // Gmagick has neither autoOrient() nor an orientation getter or setter,
+        // so the tag is read from the file and the pixels are turned by hand.
+        $orientation = ime_image_exif_orientation( $old_file );
         switch ( $orientation ) {
-            case Gmagick::ORIENTATION_BOTTOMRIGHT: // 3 — rotated 180
+            case 2: // flipped horizontally
+                $im->flopimage();
+                break;
+            case 3: // rotated 180
                 $im->rotateimage( '#000000', 180 );
                 break;
-            case Gmagick::ORIENTATION_RIGHTTOP: // 6 — rotated 90 CW
-                $im->rotateimage( '#000000', 90 );
-                break;
-            case Gmagick::ORIENTATION_LEFTBOTTOM: // 8 — rotated 270 CW
-                $im->rotateimage( '#000000', 270 );
-                break;
-            case Gmagick::ORIENTATION_TOPRIGHT: // 2 — flipped horizontal
-                $im->flopimage();
-                break;
-            case Gmagick::ORIENTATION_BOTTOMLEFT: // 4 — flipped vertical
+            case 4: // flipped vertically
                 $im->flipimage();
                 break;
-            case Gmagick::ORIENTATION_LEFTTOP: // 5 — transpose
+            case 5: // transpose
+                $im->flopimage();
+                $im->rotateimage( '#000000', 270 );
+                break;
+            case 6: // rotated 90 CW
+                $im->rotateimage( '#000000', 90 );
+                break;
+            case 7: // transverse
                 $im->flopimage();
                 $im->rotateimage( '#000000', 90 );
                 break;
-            case Gmagick::ORIENTATION_RIGHTBOTTOM: // 7 — transverse
-                $im->flopimage();
+            case 8: // rotated 270 CW
                 $im->rotateimage( '#000000', 270 );
                 break;
         }
+
+        // A kept Exif block must stop asking viewers to rotate upright pixels.
         if ( $orientation > 1 ) {
-            $im->setimageorientation( Gmagick::ORIENTATION_TOPLEFT );
+            try {
+                $im->setimageprofile( 'EXIF', ime_exif_reset_orientation( $im->getimageprofile( 'EXIF' ) ) );
+            } catch ( GmagickException $e ) {
+                // No Exif profile to correct.
+            }
         }
 
         $quality = ime_get_quality( $resize_mode );
         if ( is_numeric( $quality ) && $quality >= 0 && $quality <= 100 && ime_im_filename_is_jpg( $new_file ) ) {
             $im->setimagecompression( Gmagick::COMPRESSION_JPEG );
-            $im->setimagecompressionquality( intval( $quality ) );
+            $im->setcompressionquality( intval( $quality ) );
         }
 
         if ( ime_interlace() && defined( 'Gmagick::INTERLACE_PLANE' ) ) {

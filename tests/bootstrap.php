@@ -67,3 +67,4 @@ tests_add_filter(
 );
 
 require $ime_tests_dir . '/includes/bootstrap.php';
+require __DIR__ . '/support/ImageFixtures.php';
