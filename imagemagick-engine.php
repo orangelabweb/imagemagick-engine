@@ -715,7 +715,8 @@ function ime_im_php_can_write( $format ) {
         $image = new Imagick();
         $image->newImage( 1, 1, 'white' );
         $image->setImageFormat( $format );
-        $results[ $format ] = '' !== $image->getImageBlob();
+        $blob               = $image->getImageBlob();
+        $results[ $format ] = is_string( $blob ) && '' !== $blob;
     } catch ( ImagickException $exception ) {
         $results[ $format ] = false;
     }
@@ -823,7 +824,9 @@ function ime_im_gmagick_can_write( $format ) {
         $image = new Gmagick();
         $image->newimage( 1, 1, 'white' );
         $image->setimageformat( $format );
-        $results[ $format ] = '' !== $image->getimageblob();
+        // getimageblob() returns null, not an empty string, without a writer.
+        $blob               = $image->getimageblob();
+        $results[ $format ] = is_string( $blob ) && '' !== $blob;
     } catch ( GmagickException $exception ) {
         $results[ $format ] = false;
     }

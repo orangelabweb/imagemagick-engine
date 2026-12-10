@@ -96,6 +96,16 @@ class OutputFormatTest extends WP_UnitTestCase {
 	}
 
 	/** @dataProvider engines */
+	public function test_engine_answer_for_avif_matches_what_it_can_write( string $engine ) {
+		$this->use_engine( $engine );
+
+		$output  = $this->fixture_dir() . '/output.avif';
+		$written = (bool) ime_im_resize( $this->create_jpeg(), $output, 100, 50, false );
+
+		$this->assertSame( $written, ime_engine_can_write( 'image/avif' ) );
+	}
+
+	/** @dataProvider engines */
 	public function test_quality_setting_reaches_the_webp_encoder( string $engine ) {
 		global $ime_options;
 
