@@ -2,9 +2,9 @@
 Contributors: rickardw, orangelab
 Tags: image, picture, imagemagick, gd, regenerate
 Requires at least: 6.4
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.1.0
+Stable tag: 2.2.0
 License: GPLv2 or later
 
 Improve the quality of re-sized images by replacing standard GD library with ImageMagick.
@@ -61,12 +61,49 @@ Most Linux distributions have a package for "ImageMagick". Some have a package f
 
 You can also find binary releases at http://www.imagemagick.org including a Windows installer.
 
+= Can resized images be saved as WebP or AVIF? =
+
+Yes. The plugin follows WordPress' `image_editor_output_format` filter, the same setting core uses for the sizes it creates itself. Plugins such as Modern Image Formats use it, and you can add it yourself:
+
+`add_filter( 'image_editor_output_format', function ( $formats ) {
+    $formats['image/jpeg'] = 'image/webp';
+    return $formats;
+} );`
+
+If the selected engine cannot write the requested format, the size is saved in the format of the original image. The image quality setting applies to JPEG, WebP and AVIF files.
+
+= Can I add my own ImageMagick operations? =
+
+Yes, with a few lines of code. For the command-line engines, the `ime_cli_args` filter receives the options passed between the input and output file:
+
+`add_filter( 'ime_cli_args', function ( $args, $context ) {
+    return array_merge( $args, [ '-sharpen', '0x1' ] );
+}, 10, 2 );`
+
+For the Imagick and Gmagick engines, the `ime_before_write_image` action receives the image object right before it is saved:
+
+`add_action( 'ime_before_write_image', function ( $image, $context ) {
+    $image->sharpenImage( 0, 1 );
+}, 10, 2 );`
+
+`$context` holds `engine`, `source`, `destination`, `width`, `height`, `crop` and `resize_mode` (`quality` or `size`, as chosen for that image size on the settings page). Each argument must be its own array entry; the arguments are never passed through a shell.
+
 == Screenshots ==
 
 1. Settings: choose an image engine, see which ones your server actually has, and set how each image size is generated.
 2. Regenerating existing images in adaptive batches, with progress, a time estimate and a cancel button.
 
 == Changelog ==
+
+= 2.2.0 =
+* Resized images now follow WordPress' `image_editor_output_format` setting, so a site that saves sizes as WebP or AVIF gets that format for the sizes ImageMagick Engine creates too. With Modern Image Formats set to generate only WebP or AVIF, those sizes are no longer saved as JPEG. Sizes fall back to the original format when the engine cannot write the requested one
+* The image quality setting now also applies to WebP and AVIF files
+* Added the `ime_cli_args` filter and the `ime_before_write_image` action for adding your own ImageMagick operations to a resize
+
+= 2.1.1 =
+* Fixed the Gmagick engine failing on every resize with current versions of the Gmagick PHP extension
+* Fixed the Gmagick engine mirroring photos with Exif orientation 5 or 7 the wrong way, and photos that keep their Exif data no longer show up rotated twice
+* Fixed resizes with the Imagick engine failing when "Preserve Exif data" was enabled for sizes optimized for size
 
 = 2.1.0 =
 * Fixed regeneration removing the WebP/AVIF versions created by the Modern Image Formats plugin. They are now recreated for every regenerated size. Images that already lost them get them back when regenerated with "Also regenerate images already handled by ImageMagick Engine" checked

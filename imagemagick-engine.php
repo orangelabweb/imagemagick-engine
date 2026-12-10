@@ -5,7 +5,7 @@
 	Description: Improve the quality of re-sized images by replacing standard GD library with ImageMagick
 	Author: Orangelab
 	Author URI: https://orangelab.com/
-	Version: 2.1.0
+	Version: 2.2.0
 	Requires at least: 6.4
 	Requires PHP: 7.4
 	Text Domain: imagemagick-engine
@@ -38,7 +38,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  * Constants
  */
 define( 'IME_OPTION_VERSION', 2 );
-define( 'IME_VERSION', '2.1.0' );
+define( 'IME_VERSION', '2.2.0' );
 define( 'IME_REGEN_OPTION', 'ime_regen_queue' );
 define( 'IME_REGEN_TTL', 12 * HOUR_IN_SECONDS );
 define( 'IME_REGEN_BATCH_START', 5 );
@@ -436,9 +436,19 @@ function ime_filter_attachment_metadata( $metadata, $attachment_id ) {
     /*
      * Sort out the filename, extension (and image type) of resized images
      */
-    $info     = pathinfo( $ime_image_file );
-    $dir      = $info['dirname'];
-    $ext      = $info['extension'];
+    $info        = pathinfo( $ime_image_file );
+    $dir         = $info['dirname'];
+    $ext         = $info['extension'];
+    $source_mime = ! empty( $old_stats['mime'] ) ? $old_stats['mime'] : wp_check_filetype( $ime_image_file )['type'];
+
+    if ( $source_mime ) {
+        $output_mime = ime_output_mime_type( $ime_image_file, $source_mime );
+
+        // Keep the source's own spelling (.jpeg, .JPG) unless the format changes.
+        if ( $output_mime !== $source_mime ) {
+            $ext = wp_get_default_extension_for_mime_type( $output_mime );
+        }
+    }
 
     /*
      * Do the actual resize
@@ -481,9 +491,9 @@ function ime_filter_attachment_metadata( $metadata, $attachment_id ) {
             'height' => $dst_h,
         ];
 
-        // The engines take their output format from the extension, which is the
-        // source extension, so the written file is what we ask wp_check_filetype
-        // about. Omit the key entirely rather than store a falsy value.
+        // The engines take their output format from the extension, so the
+        // written file is what we ask wp_check_filetype about. Omit the key
+        // entirely rather than store a falsy value.
         $filetype = wp_check_filetype( $new_filename );
         if ( ! empty( $filetype['type'] ) ) {
             $size_meta['mime-type'] = $filetype['type'];
@@ -535,6 +545,49 @@ function ime_image_exif_orientation( $file, $image_type = null ) {
     return ( $orientation >= 1 && $orientation <= 8 ) ? $orientation : 1;
 }
 
+/*
+ * Set the Orientation tag of a raw Exif profile to 1 (upright).
+ *
+ * Returns the profile unchanged when it cannot be parsed or has no such tag.
+ */
+function ime_exif_reset_orientation( $profile ) {
+    $tiff = 0 === strpos( $profile, "Exif\0\0" ) ? 6 : 0;
+
+    $byte_order = substr( $profile, $tiff, 2 );
+    if ( 'II' === $byte_order ) {
+        list( $short, $long ) = [ 'v', 'V' ];
+    } elseif ( 'MM' === $byte_order ) {
+        list( $short, $long ) = [ 'n', 'N' ];
+    } else {
+        return $profile;
+    }
+
+    $length = strlen( $profile );
+    if ( $length < $tiff + 8 ) {
+        return $profile;
+    }
+
+    $ifd = $tiff + unpack( $long, substr( $profile, $tiff + 4, 4 ) )[1];
+    if ( $ifd + 2 > $length ) {
+        return $profile;
+    }
+
+    $entries = unpack( $short, substr( $profile, $ifd, 2 ) )[1];
+
+    for ( $i = 0; $i < $entries; $i++ ) {
+        $entry = $ifd + 2 + ( $i * 12 );
+        if ( $entry + 12 > $length ) {
+            break;
+        }
+
+        if ( 0x0112 === unpack( $short, substr( $profile, $entry, 2 ) )[1] ) {
+            return substr_replace( $profile, pack( $short, 1 ), $entry + 8, 2 );
+        }
+    }
+
+    return $profile;
+}
+
 // Resize file by calling mode specific resize function
 function ime_im_resize( $old_file, $new_file, $width, $height, $crop, $resize_mode = 'quality' ) {
     $mode = ime_get_option( 'mode' );
@@ -562,6 +615,82 @@ function ime_im_get_filetype( $filename ) {
     return strtolower( $info['extension'] );
 }
 
+// Does the quality setting apply to files written with this name?
+function ime_im_filename_takes_quality( $filename ) {
+    return in_array( ime_im_get_filetype( $filename ), [ 'jpg', 'jpeg', 'jpe', 'webp', 'avif' ], true );
+}
+
+/**
+ * The mime type the sub-sizes of a file are written as.
+ *
+ * Core maps source types to other output types through the
+ * image_editor_output_format filter (HEIC/HEIF to JPEG by default since 6.7,
+ * and whatever a site or plugin adds, such as JPEG to WebP). Sizes this plugin
+ * makes have to follow the same mapping as the sizes core makes. A target the
+ * current engine cannot write falls back to the source type.
+ *
+ * @param string $file      Path to the source image.
+ * @param string $mime_type Mime type of the source image.
+ * @return string
+ */
+function ime_output_mime_type( $file, $mime_type ) {
+    $output_formats = function_exists( 'wp_get_image_editor_output_format' )
+        ? wp_get_image_editor_output_format( $file, $mime_type )
+        : apply_filters( 'image_editor_output_format', [], $file, $mime_type );
+
+    if ( empty( $output_formats[ $mime_type ] ) || ! is_string( $output_formats[ $mime_type ] ) ) {
+        return $mime_type;
+    }
+
+    $target = $output_formats[ $mime_type ];
+
+    if ( ! ime_engine_can_write( $target ) ) {
+        return $mime_type;
+    }
+
+    return $target;
+}
+
+/**
+ * Can the current engine write files of this mime type?
+ *
+ * Each mode answers through an optional ime_im_{mode}_can_write( $format )
+ * function, where $format is the upper-case extension. A mode without one
+ * answers no, so only the source format is ever written.
+ *
+ * @param string $mime_type Mime type to write.
+ * @return bool
+ */
+function ime_engine_can_write( $mime_type ) {
+    $extension = wp_get_default_extension_for_mime_type( $mime_type );
+    if ( ! $extension ) {
+        return false;
+    }
+
+    $function = 'ime_im_' . ime_get_option( 'mode' ) . '_can_write';
+    if ( ! function_exists( $function ) ) {
+        return false;
+    }
+
+    return (bool) call_user_func( $function, strtoupper( $extension ) );
+}
+
+/*
+ * Context handed to the extension hooks, so a callback can tell which file,
+ * size and engine a resize is for.
+ */
+function ime_resize_context( $engine, $old_file, $new_file, $width, $height, $crop, $resize_mode ) {
+    return [
+        'engine'      => $engine,
+        'source'      => $old_file,
+        'destination' => $new_file,
+        'width'       => (int) $width,
+        'height'      => (int) $height,
+        'crop'        => (bool) $crop,
+        'resize_mode' => $resize_mode,
+    ];
+}
+
 /*
  * PHP ImageMagick ("Imagick") class handling
  */
@@ -569,6 +698,30 @@ function ime_im_get_filetype( $filename ) {
 // Does class exist?
 function ime_im_php_valid() {
     return class_exists( 'Imagick' );
+}
+
+/*
+ * Encode a one-pixel image to find out whether this Imagick build has a writer
+ * for the format. queryFormats() also lists formats it can only read.
+ */
+function ime_im_php_can_write( $format ) {
+    static $results = [];
+
+    if ( isset( $results[ $format ] ) ) {
+        return $results[ $format ];
+    }
+
+    try {
+        $image = new Imagick();
+        $image->newImage( 1, 1, 'white' );
+        $image->setImageFormat( $format );
+        $blob               = $image->getImageBlob();
+        $results[ $format ] = is_string( $blob ) && '' !== $blob;
+    } catch ( ImagickException $exception ) {
+        $results[ $format ] = false;
+    }
+
+    return $results[ $format ];
 }
 
 // Resize file using PHP Imagick class
@@ -579,7 +732,7 @@ function ime_im_php_resize( $old_file, $new_file, $width, $height, $crop, $resiz
             return false;
         }
 
-        $im->setImageFormat( ime_im_get_filetype( $old_file ) );
+        $im->setImageFormat( ime_im_get_filetype( $new_file ) );
 
         // Apply Exif orientation to actual pixels before any dimension calculations.
         // Without this, getImageGeometry() returns pre-rotation dimensions and
@@ -587,9 +740,11 @@ function ime_im_php_resize( $old_file, $new_file, $width, $height, $crop, $resiz
         $im->autoOrient();
 
         $quality = ime_get_quality( $resize_mode );
-        if ( is_numeric( $quality ) && $quality >= 0 && $quality <= 100 && ime_im_filename_is_jpg( $new_file ) ) {
-            $im->setImageCompression( Imagick::COMPRESSION_JPEG );
-            $im->setImageCompressionQuality( $quality );
+        if ( is_numeric( $quality ) && $quality >= 0 && $quality <= 100 && ime_im_filename_takes_quality( $new_file ) ) {
+            if ( ime_im_filename_is_jpg( $new_file ) ) {
+                $im->setImageCompression( Imagick::COMPRESSION_JPEG );
+            }
+            $im->setImageCompressionQuality( (int) $quality );
         }
 
         if ( ime_interlace() ) {
@@ -600,7 +755,11 @@ function ime_im_php_resize( $old_file, $new_file, $width, $height, $crop, $resiz
             if ( ime_keep_exif() ) {
                 // Strip everything except Exif (preserves GPS and other Exif data)
                 foreach ( [ 'iptc', '8bim', 'xmp', 'APP13' ] as $profile ) {
-                    @$im->removeImageProfile( $profile );
+                    try {
+                        $im->removeImageProfile( $profile );
+                    } catch ( ImagickException $e ) {
+                        // Imagick throws when the image lacks this profile.
+                    }
                 }
             } else {
                 $im->stripImage();
@@ -637,6 +796,9 @@ function ime_im_php_resize( $old_file, $new_file, $width, $height, $crop, $resiz
         $im->scaleImage( $width, $height, true );
 
         $im->setImagePage( $width, $height, 0, 0 ); // to make sure canvas is correct
+
+        do_action( 'ime_before_write_image', $im, ime_resize_context( 'php', $old_file, $new_file, $width, $height, $crop, $resize_mode ) );
+
         $im->writeImage( $new_file );
 
         return file_exists( $new_file );
@@ -650,48 +812,79 @@ function ime_im_gmagick_valid() {
     return class_exists( 'Gmagick' );
 }
 
+// Same probe as ime_im_php_can_write(), for Gmagick.
+function ime_im_gmagick_can_write( $format ) {
+    static $results = [];
+
+    if ( isset( $results[ $format ] ) ) {
+        return $results[ $format ];
+    }
+
+    try {
+        $image = new Gmagick();
+        $image->newimage( 1, 1, 'white' );
+        $image->setimageformat( $format );
+        // getimageblob() returns null, not an empty string, without a writer.
+        $blob               = $image->getimageblob();
+        $results[ $format ] = is_string( $blob ) && '' !== $blob;
+    } catch ( GmagickException $exception ) {
+        $results[ $format ] = false;
+    }
+
+    return $results[ $format ];
+}
+
 // Resize file using PHP Gmagick class
 function ime_im_gmagick_resize( $old_file, $new_file, $width, $height, $crop, $resize_mode = 'quality' ) {
     try {
         $im = new Gmagick( $old_file );
 
-        $im->setimageformat( ime_im_get_filetype( $old_file ) );
+        $im->setimageformat( ime_im_get_filetype( $new_file ) );
 
-        // Apply Exif orientation correction manually (Gmagick has no autoOrient())
-        $orientation = $im->getimageorientation();
+        // Gmagick has neither autoOrient() nor an orientation getter or setter,
+        // so the tag is read from the file and the pixels are turned by hand.
+        $orientation = ime_image_exif_orientation( $old_file );
         switch ( $orientation ) {
-            case Gmagick::ORIENTATION_BOTTOMRIGHT: // 3 — rotated 180
+            case 2: // flipped horizontally
+                $im->flopimage();
+                break;
+            case 3: // rotated 180
                 $im->rotateimage( '#000000', 180 );
                 break;
-            case Gmagick::ORIENTATION_RIGHTTOP: // 6 — rotated 90 CW
-                $im->rotateimage( '#000000', 90 );
-                break;
-            case Gmagick::ORIENTATION_LEFTBOTTOM: // 8 — rotated 270 CW
-                $im->rotateimage( '#000000', 270 );
-                break;
-            case Gmagick::ORIENTATION_TOPRIGHT: // 2 — flipped horizontal
-                $im->flopimage();
-                break;
-            case Gmagick::ORIENTATION_BOTTOMLEFT: // 4 — flipped vertical
+            case 4: // flipped vertically
                 $im->flipimage();
                 break;
-            case Gmagick::ORIENTATION_LEFTTOP: // 5 — transpose
+            case 5: // transpose
+                $im->flopimage();
+                $im->rotateimage( '#000000', 270 );
+                break;
+            case 6: // rotated 90 CW
+                $im->rotateimage( '#000000', 90 );
+                break;
+            case 7: // transverse
                 $im->flopimage();
                 $im->rotateimage( '#000000', 90 );
                 break;
-            case Gmagick::ORIENTATION_RIGHTBOTTOM: // 7 — transverse
-                $im->flopimage();
+            case 8: // rotated 270 CW
                 $im->rotateimage( '#000000', 270 );
                 break;
         }
+
+        // A kept Exif block must stop asking viewers to rotate upright pixels.
         if ( $orientation > 1 ) {
-            $im->setimageorientation( Gmagick::ORIENTATION_TOPLEFT );
+            try {
+                $im->setimageprofile( 'EXIF', ime_exif_reset_orientation( $im->getimageprofile( 'EXIF' ) ) );
+            } catch ( GmagickException $e ) {
+                // No Exif profile to correct.
+            }
         }
 
         $quality = ime_get_quality( $resize_mode );
-        if ( is_numeric( $quality ) && $quality >= 0 && $quality <= 100 && ime_im_filename_is_jpg( $new_file ) ) {
-            $im->setimagecompression( Gmagick::COMPRESSION_JPEG );
-            $im->setimagecompressionquality( intval( $quality ) );
+        if ( is_numeric( $quality ) && $quality >= 0 && $quality <= 100 && ime_im_filename_takes_quality( $new_file ) ) {
+            if ( ime_im_filename_is_jpg( $new_file ) ) {
+                $im->setimagecompression( Gmagick::COMPRESSION_JPEG );
+            }
+            $im->setcompressionquality( intval( $quality ) );
         }
 
         if ( ime_interlace() && defined( 'Gmagick::INTERLACE_PLANE' ) ) {
@@ -731,6 +924,9 @@ function ime_im_gmagick_resize( $old_file, $new_file, $width, $height, $crop, $r
         }
 
         $im->scaleimage( $width, $height, true );
+
+        do_action( 'ime_before_write_image', $im, ime_resize_context( 'gmagick', $old_file, $new_file, $width, $height, $crop, $resize_mode ) );
+
         $im->writeimage( $new_file );
 
         return file_exists( $new_file );
@@ -763,11 +959,20 @@ function ime_im_cli_valid( $is_gm = false ) {
  * @return array{exit: int, stdout: string, stderr: string}|null Null when it could not be started.
  */
 function ime_im_cli_probe( $fullpath, $is_gm = false ) {
+    return ime_im_cli_run( $is_gm ? [ $fullpath, 'version' ] : [ $fullpath, '--version' ] );
+}
+
+/**
+ * Run a command and collect its output.
+ *
+ * @param string[] $args Binary and arguments, passed to proc_open as an array.
+ * @return array{exit: int, stdout: string, stderr: string}|null Null when it could not be started.
+ */
+function ime_im_cli_run( $args ) {
     if ( ! function_exists( 'proc_open' ) ) {
         return null;
     }
 
-    $args    = $is_gm ? [ $fullpath, 'version' ] : [ $fullpath, '--version' ];
     $process = @proc_open(
         $args,
         [ 1 => [ 'pipe', 'w' ], 2 => [ 'pipe', 'w' ] ],
@@ -1005,27 +1210,74 @@ function ime_im_graphicsmagick_valid() {
     return ime_im_cli_valid( true );
 }
 
+function ime_im_cli_can_write( $format ) {
+    return ime_im_cli_encodes_format( $format, false );
+}
+
+function ime_im_graphicsmagick_can_write( $format ) {
+    return ime_im_cli_encodes_format( $format, true );
+}
+
+/*
+ * Write a one-pixel image in the format to find out whether the binary can.
+ * The "-list format" output is no proof: a build can list a format as
+ * writable while the encoder it needs is not installed.
+ */
+function ime_im_cli_encodes_format( $format, $is_gm ) {
+    static $results = [];
+
+    $cmd_path = ime_im_cli_command( $is_gm );
+    if ( empty( $cmd_path ) ) {
+        return false;
+    }
+
+    $key = "{$cmd_path}:{$format}";
+    if ( isset( $results[ $key ] ) ) {
+        return $results[ $key ];
+    }
+
+    $results[ $key ] = false;
+
+    $placeholder = tempnam( get_temp_dir(), 'ime' );
+    if ( ! $placeholder ) {
+        return false;
+    }
+
+    $probe  = $placeholder . '.' . strtolower( $format );
+    $prefix = $is_gm ? [ $cmd_path, 'convert' ] : [ $cmd_path ];
+    $result = ime_im_cli_run( array_merge( $prefix, [ '-size', '1x1', 'xc:white', $probe ] ) );
+
+    clearstatcache();
+    // -1 means the exit status is unavailable, as in ime_im_cli_do_resize().
+    $results[ $key ] = $result && in_array( $result['exit'], [ 0, -1 ], true ) && @filesize( $probe ) > 0;
+
+    @unlink( $probe );
+    @unlink( $placeholder );
+
+    return $results[ $key ];
+}
+
 // Shared resize implementation for both ImageMagick and GraphicsMagick CLI.
 // GraphicsMagick requires 'convert' as a subcommand; ImageMagick does not.
 function ime_im_cli_do_resize( $cmd_path, $is_gm, $old_file, $new_file, $width, $height, $crop, $resize_mode ) {
     $geometry = intval( $width ) . 'x' . intval( $height );
     $prefix   = $is_gm ? [ $cmd_path, 'convert' ] : [ $cmd_path ];
 
-    // Build command args array — passed directly to proc_open, no shell interpretation
-    $cmd_args = array_merge( $prefix, [
-        $old_file,
+    // Options between the input and output file. Passed to proc_open as an
+    // array, so there is no shell interpretation.
+    $cmd_args = [
         '-auto-orient',        // apply Exif rotation to pixels before resizing
         '-limit', 'memory', '157286400',
         '-limit', 'map', '134217728',
         '-resize', $geometry . ( $crop ? '^' : '!' ),
-    ] );
+    ];
 
     if ( $crop ) {
         $cmd_args = array_merge( $cmd_args, [ '-gravity', 'center', '-extent', $geometry ] );
     }
 
     $quality = ime_get_quality( $resize_mode );
-    if ( is_numeric( $quality ) && $quality >= 0 && $quality <= 100 && ime_im_filename_is_jpg( $new_file ) ) {
+    if ( is_numeric( $quality ) && $quality >= 0 && $quality <= 100 && ime_im_filename_takes_quality( $new_file ) ) {
         $cmd_args = array_merge( $cmd_args, [ '-quality', (string) intval( $quality ) ] );
     }
 
@@ -1042,7 +1294,16 @@ function ime_im_cli_do_resize( $cmd_path, $is_gm, $old_file, $new_file, $width, 
         }
     }
 
-    $cmd_args[] = $new_file;
+    $engine   = $is_gm ? 'graphicsmagick' : 'cli';
+    $filtered = apply_filters( 'ime_cli_args', $cmd_args, ime_resize_context( $engine, $old_file, $new_file, $width, $height, $crop, $resize_mode ) );
+
+    // The binary and the file paths stay out of the filter's reach, and
+    // anything but a list of plain values is ignored.
+    if ( is_array( $filtered ) && count( $filtered ) === count( array_filter( $filtered, 'is_scalar' ) ) ) {
+        $cmd_args = array_map( 'strval', array_values( $filtered ) );
+    }
+
+    $cmd_args = array_merge( $prefix, [ $old_file ], $cmd_args, [ $new_file ] );
 
     $process = proc_open(
         $cmd_args,
