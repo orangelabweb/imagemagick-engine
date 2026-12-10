@@ -134,6 +134,18 @@ class RegenerationTest extends WP_UnitTestCase {
 		$this->assertFileExists( get_attached_file( $id ) );
 	}
 
+	public function test_upload_writes_handled_sizes_as_webp_when_only_webp_is_generated() {
+		update_option( 'perflab_generate_webp_and_jpeg', false );
+
+		$id   = $this->upload();
+		$meta = wp_get_attachment_metadata( $id );
+
+		$this->assertSame( 'IME', $meta['image-converter']['thumbnail'] );
+		$this->assertSame( 'image/webp', $meta['sizes']['thumbnail']['mime-type'] );
+		$this->assertStringEndsWith( '.webp', $meta['sizes']['thumbnail']['file'] );
+		$this->assertSame( 'image/webp', wp_getimagesize( $this->upload_dir( $id ) . $meta['sizes']['thumbnail']['file'] )['mime'] );
+	}
+
 	public function test_size_sharing_a_file_keeps_it_when_the_other_size_moves() {
 		add_image_size( 'ime_twin', 300, 300 );
 		$id = $this->upload();

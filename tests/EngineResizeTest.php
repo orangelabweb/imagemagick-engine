@@ -10,6 +10,7 @@
 class EngineResizeTest extends WP_UnitTestCase {
 
 	use ImageFixtures;
+	use SelectsEngines;
 
 	/** @var mixed */
 	private $original_options;
@@ -33,15 +34,6 @@ class EngineResizeTest extends WP_UnitTestCase {
 		$ime_failed_sizes = [];
 
 		parent::tear_down();
-	}
-
-	public function engines(): array {
-		return [
-			'php'            => [ 'php' ],
-			'gmagick'        => [ 'gmagick' ],
-			'cli'            => [ 'cli' ],
-			'graphicsmagick' => [ 'graphicsmagick' ],
-		];
 	}
 
 	public function engines_and_orientations(): array {
@@ -176,24 +168,6 @@ class EngineResizeTest extends WP_UnitTestCase {
 		$this->assertSame( 100, $metadata['sizes']['thumbnail']['width'] );
 		$this->assertSame( 50, $metadata['sizes']['thumbnail']['height'] );
 		$this->assertSame( 'IME', $metadata['image-converter']['thumbnail'] );
-	}
-
-	private function use_engine( string $engine ): void {
-		global $ime_options;
-
-		$ime_options['mode'] = $engine;
-
-		if ( ime_mode_valid( $engine ) ) {
-			return;
-		}
-
-		$required = array_filter( explode( ',', (string) getenv( 'IME_TESTS_REQUIRE_ENGINES' ) ) );
-
-		if ( in_array( $engine, $required, true ) ) {
-			$this->fail( "Engine {$engine} is required in this run but is not available." );
-		}
-
-		$this->markTestSkipped( "Engine {$engine} is not available." );
 	}
 
 	private function resize( string $source, int $width, int $height, bool $crop, string $resize_mode = 'quality' ): string {
