@@ -1211,36 +1211,50 @@ function ime_im_graphicsmagick_valid() {
 }
 
 function ime_im_cli_can_write( $format ) {
-    return ime_im_cli_lists_writable_format( $format, false );
+    return ime_im_cli_encodes_format( $format, false );
 }
 
 function ime_im_graphicsmagick_can_write( $format ) {
-    return ime_im_cli_lists_writable_format( $format, true );
+    return ime_im_cli_encodes_format( $format, true );
 }
 
 /*
- * Ask the binary for its format list. Each line has the format name, possibly
- * starred, an optional module or flag column, then a mode such as "rw+" where
- * the "w" means it can write the format.
+ * Write a one-pixel image in the format to find out whether the binary can.
+ * The "-list format" output is no proof: a build can list a format as
+ * writable while the encoder it needs is not installed.
  */
-function ime_im_cli_lists_writable_format( $format, $is_gm ) {
-    static $listings = [];
+function ime_im_cli_encodes_format( $format, $is_gm ) {
+    static $results = [];
 
     $cmd_path = ime_im_cli_command( $is_gm );
     if ( empty( $cmd_path ) ) {
         return false;
     }
 
-    if ( ! isset( $listings[ $cmd_path ] ) ) {
-        $args   = $is_gm ? [ $cmd_path, 'convert', '-list', 'format' ] : [ $cmd_path, '-list', 'format' ];
-        $result = ime_im_cli_run( $args );
-
-        $listings[ $cmd_path ] = $result ? $result['stdout'] : '';
+    $key = "{$cmd_path}:{$format}";
+    if ( isset( $results[ $key ] ) ) {
+        return $results[ $key ];
     }
 
-    $pattern = '/^\s*' . preg_quote( $format, '/' ) . '\*?\s+(?:\S+\s+)?[r-]w[+-]\s/mi';
+    $results[ $key ] = false;
 
-    return 1 === preg_match( $pattern, $listings[ $cmd_path ] );
+    $placeholder = tempnam( get_temp_dir(), 'ime' );
+    if ( ! $placeholder ) {
+        return false;
+    }
+
+    $probe  = $placeholder . '.' . strtolower( $format );
+    $prefix = $is_gm ? [ $cmd_path, 'convert' ] : [ $cmd_path ];
+    $result = ime_im_cli_run( array_merge( $prefix, [ '-size', '1x1', 'xc:white', $probe ] ) );
+
+    clearstatcache();
+    // -1 means the exit status is unavailable, as in ime_im_cli_do_resize().
+    $results[ $key ] = $result && in_array( $result['exit'], [ 0, -1 ], true ) && @filesize( $probe ) > 0;
+
+    @unlink( $probe );
+    @unlink( $placeholder );
+
+    return $results[ $key ];
 }
 
 // Shared resize implementation for both ImageMagick and GraphicsMagick CLI.

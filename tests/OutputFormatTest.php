@@ -99,8 +99,11 @@ class OutputFormatTest extends WP_UnitTestCase {
 	public function test_engine_answer_for_avif_matches_what_it_can_write( string $engine ) {
 		$this->use_engine( $engine );
 
+		// GraphicsMagick without an AVIF encoder writes a JPEG named .avif and
+		// exits 0, so only the bytes tell whether the engine wrote AVIF.
 		$output  = $this->fixture_dir() . '/output.avif';
-		$written = (bool) ime_im_resize( $this->create_jpeg(), $output, 100, 50, false );
+		$written = ime_im_resize( $this->create_jpeg(), $output, 100, 50, false )
+			&& 'image/avif' === wp_get_image_mime( $output );
 
 		$this->assertSame( $written, ime_engine_can_write( 'image/avif' ) );
 	}
