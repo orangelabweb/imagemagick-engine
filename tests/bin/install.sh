@@ -23,6 +23,11 @@ fi
 php -d memory_limit=512M "$(command -v wp)" core download --path="$WP_ROOT" --version="${WP_VERSION:-latest}" --allow-root --quiet
 WP_RESOLVED="$(php -r "include '$WP_ROOT/wp-includes/version.php'; echo \$wp_version;")"
 
+# Core calls a major release "7.2", but wordpress-develop tags it "7.2.0".
+if echo "$WP_RESOLVED" | grep -Eq '^[0-9]+\.[0-9]+$'; then
+	WP_RESOLVED="$WP_RESOLVED.0"
+fi
+
 mkdir -p /wordpress-phpunit
 curl -fsSL "https://github.com/WordPress/wordpress-develop/archive/refs/tags/$WP_RESOLVED.tar.gz" \
 	| tar -xz -C /wordpress-phpunit --strip-components=3 "wordpress-develop-$WP_RESOLVED/tests/phpunit"
