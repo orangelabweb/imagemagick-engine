@@ -6,11 +6,15 @@
  * The picture is 200x100 as displayed, with four coloured quadrants, so a wrong
  * rotation or mirroring shows up as the wrong colour in a corner. The Exif block
  * is written byte by byte to avoid depending on a tool that may normalise it.
+ * It carries an embedded preview (IFD1) as camera photos do.
  */
 trait ImageFixtures {
 
 	/** @var string|null */
 	private $fixture_dir;
+
+	/** @var string */
+	private static $preview_marker = 'ime-exif-preview';
 
 	/** @var array<string, int[]> */
 	private static $quadrants = [
@@ -112,21 +116,53 @@ trait ImageFixtures {
 		return "\xFF" . chr( $marker ) . pack( 'n', strlen( $payload ) + 2 ) . $payload;
 	}
 
-	/** A little-endian TIFF block with Orientation and a GPS latitude. */
+	/**
+	 * A little-endian TIFF block with Orientation, a GPS latitude and, after
+	 * those, an IFD1 pointing to a JPEG preview, where cameras put it.
+	 */
 	private function exif_block( int $orientation ): string {
 		$gps_offset       = 38;
 		$rationals_offset = 68;
+		$ifd1_offset      = 92;
+		$preview_offset   = 122;
+		$preview          = $this->exif_preview();
 
 		return "II*\0" . pack( 'V', 8 )
 			. pack( 'v', 2 )
 			. pack( 'vvV', 0x0112, 3, 1 ) . pack( 'vv', $orientation, 0 )
 			. pack( 'vvVV', 0x8825, 4, 1, $gps_offset )
-			. pack( 'V', 0 )
+			. pack( 'V', $ifd1_offset )
 			. pack( 'v', 2 )
 			. pack( 'vvV', 1, 2, 2 ) . "N\0\0\0"
 			. pack( 'vvVV', 2, 5, 3, $rationals_offset )
 			. pack( 'V', 0 )
-			. pack( 'V*', 57, 1, 42, 1, 0, 1 );
+			. pack( 'V*', 57, 1, 42, 1, 0, 1 )
+			. pack( 'v', 2 )
+			. pack( 'vvVV', 0x0201, 4, 1, $preview_offset )
+			. pack( 'vvVV', 0x0202, 4, 1, strlen( $preview ) )
+			. pack( 'V', 0 )
+			. $preview;
+	}
+
+	/**
+	 * A noisy JPEG of about 20 KB, the weight of a real camera preview, with a
+	 * comment that shows whether it survived.
+	 */
+	private function exif_preview(): string {
+		mt_srand( 72 );
+		$image = imagecreatetruecolor( 200, 150 );
+		for ( $x = 0; $x < 200; $x++ ) {
+			for ( $y = 0; $y < 150; $y++ ) {
+				imagesetpixel( $image, $x, $y, mt_rand( 0, 0xFFFFFF ) );
+			}
+		}
+
+		ob_start();
+		imagejpeg( $image, null, 75 );
+		$jpeg = ob_get_clean();
+		imagedestroy( $image );
+
+		return "\xFF\xD8" . $this->jpeg_segment( 0xFE, self::$preview_marker ) . substr( $jpeg, 2 );
 	}
 
 	private function iptc_block(): string {
@@ -186,6 +222,10 @@ trait ImageFixtures {
 
 	private function has_iptc( string $file ): bool {
 		return false !== strpos( file_get_contents( $file ), 'Photoshop 3.0' );
+	}
+
+	private function has_exif_preview( string $file ): bool {
+		return false !== strpos( file_get_contents( $file ), self::$preview_marker );
 	}
 
 	private function has_icc( string $file ): bool {

@@ -588,6 +588,213 @@ function ime_exif_reset_orientation( $profile ) {
     return $profile;
 }
 
+/*
+ * Remove the embedded preview (IFD1 and the thumbnail it points to) from a raw
+ * Exif profile. A preview of the full image has no use in a smaller size, and
+ * in a camera photo it is most of the Exif block.
+ *
+ * IFD1 is unlinked from IFD0, and the bytes are cut off when IFD1 and the
+ * thumbnail sit after everything IFD0, the Exif, GPS and Interoperability
+ * IFDs refer to, as cameras write them. Anything else would mean moving data
+ * that other offsets point to, so then the bytes stay and only the link goes.
+ *
+ * Returns the profile unchanged when it cannot be parsed or has no IFD1.
+ */
+function ime_exif_remove_thumbnail( $profile ) {
+    if ( ! is_string( $profile ) ) {
+        return $profile;
+    }
+
+    $tiff   = 0 === strpos( $profile, "Exif\0\0" ) ? 6 : 0;
+    $length = strlen( $profile );
+
+    $byte_order = substr( $profile, $tiff, 2 );
+    if ( 'II' === $byte_order ) {
+        list( $short, $long ) = [ 'v', 'V' ];
+    } elseif ( 'MM' === $byte_order ) {
+        list( $short, $long ) = [ 'n', 'N' ];
+    } else {
+        return $profile;
+    }
+
+    if ( $length < $tiff + 8 ) {
+        return $profile;
+    }
+
+    // Bytes per value, by TIFF field type.
+    $sizes = [ 1 => 1, 2 => 1, 3 => 2, 4 => 4, 5 => 8, 6 => 1, 7 => 1, 8 => 2, 9 => 4, 10 => 8, 11 => 4, 12 => 8 ];
+
+    $read = function ( $format, $offset, $bytes ) use ( $profile, $length ) {
+        return ( $offset >= 0 && $offset + $bytes <= $length ) ? unpack( $format, substr( $profile, $offset, $bytes ) )[1] : null;
+    };
+
+    /*
+     * Parse one IFD. Returns its byte ranges, the absolute offset of its
+     * next-IFD link, and its entries as tag => [ type, count, value ], or null
+     * when it does not fit in the profile.
+     */
+    $parse = function ( $ifd ) use ( $read, $short, $long, $sizes, $tiff, $length ) {
+        $count = $read( $short, $ifd, 2 );
+        if ( null === $count || $ifd + 2 + ( 12 * $count ) + 4 > $length ) {
+            return null;
+        }
+
+        $link    = $ifd + 2 + ( 12 * $count );
+        $ranges  = [ [ $ifd, $link + 4 ] ];
+        $entries = [];
+
+        for ( $i = 0; $i < $count; $i++ ) {
+            $entry = $ifd + 2 + ( 12 * $i );
+            $tag   = $read( $short, $entry, 2 );
+            $type  = $read( $short, $entry + 2, 2 );
+            $num   = $read( $long, $entry + 4, 4 );
+            $value = $read( $long, $entry + 8, 4 );
+
+            if ( ! isset( $sizes[ $type ] ) ) {
+                return null;
+            }
+
+            $bytes = $sizes[ $type ] * $num;
+            if ( $bytes > 4 ) {
+                if ( $tiff + $value + $bytes > $length ) {
+                    return null;
+                }
+                $ranges[] = [ $tiff + $value, $tiff + $value + $bytes ];
+            }
+
+            $entries[ $tag ] = [ $type, $num, ( 3 === $type && 1 === $num ) ? $read( $short, $entry + 8, 2 ) : $value ];
+        }
+
+        return [ $ranges, $link, $entries ];
+    };
+
+    $ifd0 = $parse( $tiff + $read( $long, $tiff + 4, 4 ) );
+    if ( null === $ifd0 ) {
+        return $profile;
+    }
+
+    list( $kept, $link, $entries ) = $ifd0;
+
+    $next = $read( $long, $link, 4 );
+    if ( ! $next ) {
+        return $profile;
+    }
+
+    $ifd1 = $parse( $tiff + $next );
+    if ( null === $ifd1 ) {
+        return $profile;
+    }
+
+    // The ranges the preview occupies: IFD1, its values and the thumbnail.
+    $preview = $ifd1[0];
+    if ( isset( $ifd1[2][0x0201], $ifd1[2][0x0202] ) ) {
+        $start     = $tiff + $ifd1[2][0x0201][2];
+        $preview[] = [ $start, $start + $ifd1[2][0x0202][2] ];
+    }
+
+    // The ranges that stay: IFD0 and the sub-IFDs it reaches.
+    $pending = [];
+    foreach ( [ 0x8769, 0x8825 ] as $pointer ) {
+        if ( isset( $entries[ $pointer ] ) ) {
+            $pending[] = $entries[ $pointer ][2];
+        }
+    }
+    $seen = [];
+    while ( $pending ) {
+        $offset = array_shift( $pending );
+        if ( isset( $seen[ $offset ] ) ) {
+            continue;
+        }
+        $seen[ $offset ] = true;
+
+        $sub = $parse( $tiff + $offset );
+        if ( null === $sub ) {
+            return $profile;
+        }
+        $kept = array_merge( $kept, $sub[0] );
+        if ( isset( $sub[2][0xA005] ) ) {
+            $pending[] = $sub[2][0xA005][2];
+        }
+    }
+
+    $unlinked = substr_replace( $profile, pack( $long, 0 ), $link, 4 );
+
+    // SubIFDs (0x014A) point to data this function does not follow.
+    if ( isset( $entries[0x014A] ) ) {
+        return $unlinked;
+    }
+
+    $cut = min( array_column( $preview, 0 ) );
+    if ( max( array_column( $kept, 1 ) ) > $cut ) {
+        return $unlinked;
+    }
+
+    return substr( $unlinked, 0, $cut );
+}
+
+/*
+ * Remove the Exif preview from a JPEG or WebP file written by a command-line
+ * engine, which cannot edit a profile on its way through. Other formats are
+ * left as they are.
+ */
+function ime_file_remove_exif_thumbnail( $file ) {
+    $data = file_get_contents( $file );
+    if ( ! is_string( $data ) ) {
+        return;
+    }
+
+    $result = null;
+
+    if ( 0 === strpos( $data, "\xFF\xD8" ) ) {
+        // JPEG: walk the segments up to the image data for the Exif APP1.
+        $offset = 2;
+        while ( $offset + 4 <= strlen( $data ) && "\xFF" === $data[ $offset ] ) {
+            $marker  = ord( $data[ $offset + 1 ] );
+            $seg_len = unpack( 'n', substr( $data, $offset + 2, 2 ) )[1];
+            if ( 0xDA === $marker || $seg_len < 2 ) {
+                break;
+            }
+
+            $payload = substr( $data, $offset + 4, $seg_len - 2 );
+            if ( 0xE1 === $marker && 0 === strpos( $payload, "Exif\0\0" ) ) {
+                $stripped = ime_exif_remove_thumbnail( $payload );
+                if ( $stripped !== $payload ) {
+                    $result = substr( $data, 0, $offset )
+                        . "\xFF\xE1" . pack( 'n', strlen( $stripped ) + 2 ) . $stripped
+                        . substr( $data, $offset + 2 + $seg_len );
+                }
+                break;
+            }
+
+            $offset += 2 + $seg_len;
+        }
+    } elseif ( 0 === strpos( $data, 'RIFF' ) && 'WEBP' === substr( $data, 8, 4 ) ) {
+        // WebP: find the EXIF chunk and fix the RIFF size around it.
+        $offset = 12;
+        while ( $offset + 8 <= strlen( $data ) ) {
+            $chunk_len = unpack( 'V', substr( $data, $offset + 4, 4 ) )[1];
+            $padded    = $chunk_len + ( $chunk_len % 2 );
+
+            if ( 'EXIF' === substr( $data, $offset, 4 ) ) {
+                $payload  = substr( $data, $offset + 8, $chunk_len );
+                $stripped = ime_exif_remove_thumbnail( $payload );
+                if ( $stripped !== $payload ) {
+                    $chunk  = 'EXIF' . pack( 'V', strlen( $stripped ) ) . $stripped . ( strlen( $stripped ) % 2 ? "\0" : '' );
+                    $result = substr( $data, 0, $offset ) . $chunk . substr( $data, $offset + 8 + $padded );
+                    $result = substr_replace( $result, pack( 'V', strlen( $result ) - 8 ), 4, 4 );
+                }
+                break;
+            }
+
+            $offset += 8 + $padded;
+        }
+    }
+
+    if ( null !== $result ) {
+        file_put_contents( $file, $result );
+    }
+}
+
 // Resize file by calling mode specific resize function
 function ime_im_resize( $old_file, $new_file, $width, $height, $crop, $resize_mode = 'quality' ) {
     $mode = ime_get_option( 'mode' );
@@ -754,9 +961,11 @@ function ime_im_php_resize( $old_file, $new_file, $width, $height, $crop, $resiz
         // Metadata goes in both resize modes. The colour profile always stays,
         // so colours do not shift, and Exif (with GPS) stays only on request.
         if ( ime_keep_exif() ) {
-            foreach ( array_keys( $im->getImageProfiles( '*', true ) ) as $profile ) {
-                if ( ! in_array( strtolower( $profile ), [ 'icc', 'exif' ], true ) ) {
-                    $im->removeImageProfile( $profile );
+            foreach ( $im->getImageProfiles( '*', true ) as $name => $profile ) {
+                if ( 'exif' === strtolower( $name ) ) {
+                    $im->setImageProfile( $name, ime_exif_remove_thumbnail( $profile ) );
+                } elseif ( 'icc' !== strtolower( $name ) ) {
+                    $im->removeImageProfile( $name );
                 }
             }
         } else {
@@ -902,6 +1111,11 @@ function ime_im_gmagick_resize( $old_file, $new_file, $width, $height, $crop, $r
                 } catch ( GmagickException $e ) {
                     // Profile may not exist — not an error
                 }
+            }
+            try {
+                $im->setimageprofile( 'EXIF', ime_exif_remove_thumbnail( $im->getimageprofile( 'EXIF' ) ) );
+            } catch ( GmagickException $e ) {
+                // No Exif profile to slim down.
             }
         } else {
             try {
@@ -1346,7 +1560,15 @@ function ime_im_cli_do_resize( $cmd_path, $is_gm, $old_file, $new_file, $width, 
         return false;
     }
 
-    return file_exists( $new_file );
+    if ( ! file_exists( $new_file ) ) {
+        return false;
+    }
+
+    if ( ime_keep_exif() ) {
+        ime_file_remove_exif_thumbnail( $new_file );
+    }
+
+    return true;
 }
 
 function ime_im_cli_resize( $old_file, $new_file, $width, $height, $crop, $resize_mode = 'quality' ) {
