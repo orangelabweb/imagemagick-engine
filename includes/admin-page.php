@@ -550,7 +550,7 @@ function ime_option_page() {
                                         <input type="checkbox" id="keep_exif" name="keep_exif" value="1"
                                             <?php checked( $keep_exif, true ); ?>
                                         />
-                                        <p class="description"><?php esc_html_e( 'When optimizing for size, preserve Exif metadata (including GPS location) instead of stripping it. Other non-essential metadata (IPTC, XMP) is still removed.', 'imagemagick-engine' ); ?></p>
+                                        <p class="description"><?php esc_html_e( 'Preserve Exif metadata (including GPS location) in resized images instead of stripping it. Other non-essential metadata (IPTC, XMP) is still removed.', 'imagemagick-engine' ); ?></p>
                                     </td>
                                 </tr>
                                 <?php if ( ime_client_side_processing_available() ) { ?>

@@ -44,7 +44,8 @@ trait ImageFixtures {
 
 	/**
 	 * Write a JPEG that displays as the reference picture under the given Exif
-	 * orientation, carrying Exif with GPS, XMP and IPTC.
+	 * orientation, carrying Exif with GPS, XMP, IPTC, an ICC colour profile and
+	 * the comment GD writes.
 	 */
 	private function create_jpeg( int $orientation = 1 ): string {
 		$display_w = 200;
@@ -73,6 +74,7 @@ trait ImageFixtures {
 				. $this->jpeg_segment( 0xE1, "Exif\0\0" . $this->exif_block( $orientation ) )
 				. $this->jpeg_segment( 0xE1, "http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"></x:xmpmeta>" )
 				. $this->jpeg_segment( 0xED, $this->iptc_block() )
+				. $this->jpeg_segment( 0xE2, "ICC_PROFILE\0\x01\x01" . $this->icc_profile() )
 				. substr( $jpeg, 2 )
 		);
 
@@ -133,6 +135,15 @@ trait ImageFixtures {
 		return "Photoshop 3.0\0" . '8BIM' . pack( 'n', 0x0404 ) . "\0\0" . pack( 'N', strlen( $iptc ) ) . $iptc;
 	}
 
+	/** The smallest ICC profile engines accept: a header and no tags. */
+	private function icc_profile(): string {
+		return pack( 'N', 132 ) . 'none' . pack( 'N', 0x02100000 ) . 'mntrRGB XYZ '
+			. pack( 'n6', 2026, 1, 1, 0, 0, 0 ) . 'acspAPPL' . pack( 'N', 0 ) . 'none'
+			. pack( 'N4', 0, 0, 0, 0 ) . pack( 'N3', 0xF6D6, 0x10000, 0xD32D ) . 'none'
+			. str_repeat( "\0", 44 )
+			. pack( 'N', 0 );
+	}
+
 	private function assert_shows_reference_picture( string $file, string $message = '' ): void {
 		$image  = imagecreatefromjpeg( $file );
 		$width  = imagesx( $image );
@@ -175,5 +186,13 @@ trait ImageFixtures {
 
 	private function has_iptc( string $file ): bool {
 		return false !== strpos( file_get_contents( $file ), 'Photoshop 3.0' );
+	}
+
+	private function has_icc( string $file ): bool {
+		return false !== strpos( file_get_contents( $file ), 'ICC_PROFILE' );
+	}
+
+	private function has_source_comment( string $file ): bool {
+		return false !== strpos( file_get_contents( $file ), 'CREATOR: gd-jpeg' );
 	}
 }
