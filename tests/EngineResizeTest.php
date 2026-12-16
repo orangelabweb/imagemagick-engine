@@ -121,6 +121,7 @@ class EngineResizeTest extends WP_UnitTestCase {
 		$this->assertFalse( $this->has_xmp( $output ), 'XMP survived' );
 		$this->assertFalse( $this->has_iptc( $output ), 'IPTC survived' );
 		$this->assertFalse( $this->has_source_comment( $output ), 'Comment survived' );
+		$this->assertFalse( $this->has_exif_preview( $output ), 'Exif preview survived' );
 		$this->assertTrue( $this->has_icc( $output ), 'Colour profile was removed' );
 	}
 
@@ -137,6 +138,31 @@ class EngineResizeTest extends WP_UnitTestCase {
 		$this->assertFalse( $this->has_xmp( $output ), 'XMP survived' );
 		$this->assertFalse( $this->has_iptc( $output ), 'IPTC survived' );
 		$this->assertTrue( $this->has_icc( $output ), 'Colour profile was removed' );
+		$this->assertFalse( $this->has_exif_preview( $output ), 'Exif preview survived' );
+	}
+
+	/**
+	 * The command-line engines cannot edit a profile on its way through, so
+	 * their output file is rewritten; WebP is the other container handled.
+	 *
+	 * @dataProvider engines
+	 */
+	public function test_keep_exif_drops_the_exif_preview_from_webp( string $engine ) {
+		global $ime_options;
+
+		$this->use_engine( $engine );
+		$ime_options['keep_exif'] = true;
+
+		$can_write = 'ime_im_' . $engine . '_can_write';
+		if ( ! $can_write( 'WEBP' ) ) {
+			$this->markTestSkipped( "Engine {$engine} cannot write WebP." );
+		}
+
+		$output = $this->fixture_dir() . '/output.webp';
+		$this->assertTrue( (bool) ime_im_resize( $this->create_jpeg(), $output, 100, 50, false, 'quality' ) );
+
+		$this->assertFalse( $this->has_exif_preview( $output ), 'Exif preview survived' );
+		$this->assertSame( filesize( $output ) - 8, unpack( 'V', substr( file_get_contents( $output ), 4, 4 ) )[1], 'RIFF size is wrong' );
 	}
 
 	/** @dataProvider engines */
