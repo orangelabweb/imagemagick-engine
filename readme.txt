@@ -95,6 +95,10 @@ For the Imagick and Gmagick engines, the `ime_before_write_image` action receive
 
 == Changelog ==
 
+= 2.2.1 =
+* Fixed sizes set to "Optimize for quality" keeping all metadata of the original, including GPS location and the embedded Exif preview, which added about 30 KB to every resized camera photo. Metadata is now removed in both modes, and only "Preserve Exif data" decides whether Exif survives. Existing sizes keep their metadata until they are regenerated
+* Resized images now always keep the original's colour profile, so colours no longer shift when metadata is removed
+
 = 2.2.0 =
 * Resized images now follow WordPress' `image_editor_output_format` setting, so a site that saves sizes as WebP or AVIF gets that format for the sizes ImageMagick Engine creates too. With Modern Image Formats set to generate only WebP or AVIF, those sizes are no longer saved as JPEG. Sizes fall back to the original format when the engine cannot write the requested one
 * The image quality setting now also applies to WebP and AVIF files

@@ -48,6 +48,18 @@ class EngineResizeTest extends WP_UnitTestCase {
 		return $cases;
 	}
 
+	public function engines_and_modes(): array {
+		$cases = [];
+
+		foreach ( array_keys( $this->engines() ) as $engine ) {
+			foreach ( [ 'quality', 'size' ] as $mode ) {
+				$cases[ "{$engine} {$mode}" ] = [ $engine, $mode ];
+			}
+		}
+
+		return $cases;
+	}
+
 	/** @dataProvider engines */
 	public function test_resize_writes_the_requested_dimensions( string $engine ) {
 		$this->use_engine( $engine );
@@ -96,32 +108,35 @@ class EngineResizeTest extends WP_UnitTestCase {
 		$this->assertSame( 1, (int) ( $exif['Orientation'] ?? 1 ) );
 	}
 
-	/** @dataProvider engines */
-	public function test_size_mode_strips_all_metadata_by_default( string $engine ) {
+	/** @dataProvider engines_and_modes */
+	public function test_strips_all_metadata_by_default( string $engine, string $mode ) {
 		global $ime_options;
 
 		$this->use_engine( $engine );
 		$ime_options['keep_exif'] = false;
 
-		$output = $this->resize( $this->create_jpeg(), 100, 50, false, 'size' );
+		$output = $this->resize( $this->create_jpeg(), 100, 50, false, $mode );
 
 		$this->assertFalse( $this->has_gps( $output ), 'GPS position survived' );
 		$this->assertFalse( $this->has_xmp( $output ), 'XMP survived' );
 		$this->assertFalse( $this->has_iptc( $output ), 'IPTC survived' );
+		$this->assertFalse( $this->has_source_comment( $output ), 'Comment survived' );
+		$this->assertTrue( $this->has_icc( $output ), 'Colour profile was removed' );
 	}
 
-	/** @dataProvider engines */
-	public function test_keep_exif_keeps_gps_and_removes_the_other_profiles( string $engine ) {
+	/** @dataProvider engines_and_modes */
+	public function test_keep_exif_keeps_gps_and_removes_the_other_profiles( string $engine, string $mode ) {
 		global $ime_options;
 
 		$this->use_engine( $engine );
 		$ime_options['keep_exif'] = true;
 
-		$output = $this->resize( $this->create_jpeg(), 100, 50, false, 'size' );
+		$output = $this->resize( $this->create_jpeg(), 100, 50, false, $mode );
 
 		$this->assertTrue( $this->has_gps( $output ), 'GPS position was removed' );
 		$this->assertFalse( $this->has_xmp( $output ), 'XMP survived' );
 		$this->assertFalse( $this->has_iptc( $output ), 'IPTC survived' );
+		$this->assertTrue( $this->has_icc( $output ), 'Colour profile was removed' );
 	}
 
 	/** @dataProvider engines */

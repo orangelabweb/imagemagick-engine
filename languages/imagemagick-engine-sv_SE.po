@@ -301,9 +301,8 @@ msgstr "Ska Exif-data bevaras?"
 
 #: includes/admin-page.php:550
 msgid ""
-"When optimizing for size, preserve Exif metadata (including GPS location) "
-"instead of stripping it. Other non-essential metadata (IPTC, XMP) is still "
-"removed."
+"Preserve Exif metadata (including GPS location) in resized images instead "
+"of stripping it. Other non-essential metadata (IPTC, XMP) is still removed."
 msgstr ""
 "När du optimerar filstorleken bör du behålla Exif-metadata (inklusive GPS-"
 "position) istället för att ta bort dem. Övriga icke-väsentliga metadata "

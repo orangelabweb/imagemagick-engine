@@ -751,18 +751,19 @@ function ime_im_php_resize( $old_file, $new_file, $width, $height, $crop, $resiz
             $im->setInterlaceScheme( Imagick::INTERLACE_PLANE );
         }
 
-        if ( $resize_mode == 'size' ) {
-            if ( ime_keep_exif() ) {
-                // Strip everything except Exif (preserves GPS and other Exif data)
-                foreach ( [ 'iptc', '8bim', 'xmp', 'APP13' ] as $profile ) {
-                    try {
-                        $im->removeImageProfile( $profile );
-                    } catch ( ImagickException $e ) {
-                        // Imagick throws when the image lacks this profile.
-                    }
+        // Metadata goes in both resize modes. The colour profile always stays,
+        // so colours do not shift, and Exif (with GPS) stays only on request.
+        if ( ime_keep_exif() ) {
+            foreach ( array_keys( $im->getImageProfiles( '*', true ) ) as $profile ) {
+                if ( ! in_array( strtolower( $profile ), [ 'icc', 'exif' ], true ) ) {
+                    $im->removeImageProfile( $profile );
                 }
-            } else {
-                $im->stripImage();
+            }
+        } else {
+            $icc = $im->getImageProfiles( 'icc', true );
+            $im->stripImage();
+            foreach ( $icc as $name => $profile ) {
+                $im->setImageProfile( $name, $profile );
             }
         }
 
@@ -891,17 +892,26 @@ function ime_im_gmagick_resize( $old_file, $new_file, $width, $height, $crop, $r
             $im->setinterlacescheme( Gmagick::INTERLACE_PLANE );
         }
 
-        if ( $resize_mode == 'size' ) {
-            if ( ime_keep_exif() ) {
-                foreach ( [ 'iptc', '8bim', 'xmp', 'APP13' ] as $profile ) {
-                    try {
-                        $im->removeimageprofile( $profile );
-                    } catch ( GmagickException $e ) {
-                        // Profile may not exist — not an error
-                    }
+        // Metadata goes in both resize modes. The colour profile always stays,
+        // so colours do not shift, and Exif (with GPS) stays only on request.
+        if ( ime_keep_exif() ) {
+            // Gmagick cannot list profiles, so the known metadata ones are named.
+            foreach ( [ 'iptc', '8bim', 'xmp', 'APP13' ] as $profile ) {
+                try {
+                    $im->removeimageprofile( $profile );
+                } catch ( GmagickException $e ) {
+                    // Profile may not exist — not an error
                 }
-            } else {
-                $im->stripimage();
+            }
+        } else {
+            try {
+                $icc = $im->getimageprofile( 'ICM' );
+            } catch ( GmagickException $e ) {
+                $icc = null;
+            }
+            $im->stripimage();
+            if ( is_string( $icc ) && '' !== $icc ) {
+                $im->setimageprofile( 'ICM', $icc );
             }
         }
 
@@ -1285,14 +1295,18 @@ function ime_im_cli_do_resize( $cmd_path, $is_gm, $old_file, $new_file, $width, 
         $cmd_args = array_merge( $cmd_args, [ '-interlace', 'Plane' ] );
     }
 
-    if ( $resize_mode == 'size' ) {
-        if ( ime_keep_exif() ) {
-            // Remove bulky non-Exif profiles; preserve Exif (contains GPS)
-            $cmd_args = array_merge( $cmd_args, [ '+profile', '8bim', '+profile', 'iptc', '+profile', 'xmp' ] );
-        } else {
-            $cmd_args[] = '-strip';
-        }
+    // Metadata goes in both resize modes. -strip would also drop the colour
+    // profile, so every profile but that one is removed by name pattern
+    // (GraphicsMagick calls it ICM), plus Exif (with GPS) unless it is kept.
+    $keep = [ $is_gm ? '!icm' : '!icc' ];
+    if ( ime_keep_exif() ) {
+        $keep[] = '!exif';
     }
+    $cmd_args = array_merge(
+        $cmd_args,
+        [ '+profile', implode( ',', $keep ) . ',*' ],
+        $is_gm ? [ '+comment' ] : [ '+set', 'comment' ]
+    );
 
     $engine   = $is_gm ? 'graphicsmagick' : 'cli';
     $filtered = apply_filters( 'ime_cli_args', $cmd_args, ime_resize_context( $engine, $old_file, $new_file, $width, $height, $crop, $resize_mode ) );
